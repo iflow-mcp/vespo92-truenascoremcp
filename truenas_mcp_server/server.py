@@ -9,6 +9,7 @@ to a SCALE system.
 import sys
 import logging
 import asyncio
+import os
 from typing import Optional, List, Type
 from mcp.server.fastmcp import FastMCP
 
@@ -72,17 +73,17 @@ class TrueNASMCPServer:
         self.variant: TrueNASVariant = TrueNASVariant.UNKNOWN
         self._setup_logging()
         # Note: Tools are registered during initialize() after variant detection
-    
+
     def _setup_logging(self):
         """Configure logging based on settings"""
         log_level = getattr(logging, self.settings.log_level)
         logging.getLogger().setLevel(log_level)
-        
+
         # Set httpx logging to WARNING unless in DEBUG mode
         if self.settings.log_level != "DEBUG":
             logging.getLogger("httpx").setLevel(logging.WARNING)
             logging.getLogger("httpcore").setLevel(logging.WARNING)
-    
+
     def _register_tools(self, variant: TrueNASVariant):
         """
         Register tools with the MCP server based on TrueNAS variant
@@ -120,20 +121,32 @@ class TrueNASMCPServer:
             self._register_tool_methods(tool_instance)
 
         logger.info(f"Registered {len(self.tools)} tool categories")
-    
+
     def _register_tool_methods(self, tool_instance):
         """Register individual tool methods from a tool instance"""
         # Get all methods that should be exposed as MCP tools
         tool_methods = tool_instance.get_tool_definitions()
-        
+
         for method_name, method_func, method_description, method_params in tool_methods:
             # Register with MCP
             self.mcp.tool(name=method_name, description=method_description)(method_func)
             logger.debug(f"Registered tool: {method_name}")
-    
+
     async def initialize(self):
         """Initialize the server, detect variant, and register tools"""
         logger.info(f"Initializing {self.name}...")
+
+        # Check if we're in test/mock mode (IFLOW_TEST_MODE environment variable)
+        test_mode = os.environ.get('IFLOW_TEST_MODE', 'false').lower() == 'true'
+
+        if test_mode:
+            # In test mode, register all tools without connecting to TrueNAS
+            logger.info("Running in TEST MODE - skipping TrueNAS connection")
+            self.variant = TrueNASVariant.UNKNOWN
+            self._register_tools(self.variant)
+            # Don't initialize tools (they would need a client)
+            logger.info(f"{self.name} initialized successfully in test mode")
+            return
 
         try:
             # Initialize the client
@@ -160,32 +173,32 @@ class TrueNASMCPServer:
         except Exception as e:
             logger.error(f"Failed to initialize server: {e}")
             raise
-    
+
     async def cleanup(self):
         """Cleanup resources"""
         logger.info("Cleaning up resources...")
-        
+
         try:
             # Close the client
             await close_client()
             logger.info("Cleanup completed")
-            
+
         except Exception as e:
             logger.error(f"Error during cleanup: {e}")
-    
+
     def run(self):
         """Run the MCP server"""
         logger.info(f"Starting {self.name}...")
-        
+
         try:
             # Run initialization
             asyncio.run(self.initialize())
-            
+
             # Run the MCP server
             self.mcp.run()
-            
+
         except KeyboardInterrupt:
-            logger.info(f"\n{self.name} shutting down...")
+            logger.info(f"\n{name} shutting down...")
         except Exception as e:
             logger.error(f"Server error: {e}")
             raise
@@ -197,10 +210,10 @@ class TrueNASMCPServer:
 def create_server(name: Optional[str] = None) -> TrueNASMCPServer:
     """
     Factory function to create a TrueNAS MCP Server instance
-    
+
     Args:
         name: Optional server name
-        
+
     Returns:
         TrueNASMCPServer instance
     """
@@ -212,13 +225,13 @@ def main():
     try:
         # Validate configuration
         settings = get_settings()
-        
+
         # Create and run the server
         server = create_server()
         server.run()
-        
+
         return 0
-        
+
     except Exception as e:
         logger.error(f"Fatal error: {e}")
         return 1
